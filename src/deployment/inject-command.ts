@@ -38,7 +38,7 @@ export function parseInjectCommandArgs(argv: string[]) {
 function isPilotCommand(command: unknown, expected: Set<string>): boolean {
   if (typeof command !== 'string') return false;
   if (expected.has(command)) return true;
-  return /^(?:"[^"\n]*[\\/]claude-code-loongsuite-pilot-hook\.sh"|'[^'\n]*[\\/]claude-code-loongsuite-pilot-hook\.sh'|[^\s'";|&]+[\\/]claude-code-loongsuite-pilot-hook\.sh)\s+(?:pre-tool-use|stop|stop-failure|subagent-start|subagent-stop)$/.test(command);
+  return /^(?:"[^"\n]*[\\/]claude-code-loongsuite-pilot-hook\.sh"|'[^'\n]*[\\/]claude-code-loongsuite-pilot-hook\.sh'|[^\s'";|&]+[\\/]claude-code-loongsuite-pilot-hook\.sh)\s+(?:pre-tool-use|post-tool-use|stop|stop-failure|subagent-start|subagent-stop)$/.test(command);
 }
 
 export function mergeClaudeHooks(settings: ObjectValue, hook: AgentHookConfig, dataDir: string) {

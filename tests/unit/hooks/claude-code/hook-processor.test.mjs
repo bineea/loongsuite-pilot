@@ -2439,3 +2439,269 @@ test('Write 创建空 structuredPatch 经真实 hook 测量内容行数', async 
   expect(result['gen_ai.code.lines_deleted']).toBe(0);
   expect(result['gen_ai.code.files_changed']).toBe(1);
 });
+
+test('PostToolUse 回执为缺少原生差异的 Edit 补全行数', async () => {
+  const sessionId = 'edit-evidence';
+  const transcriptPath = writeTranscript(sessionId, [
+    {
+      type: 'user',
+      promptId: 'p',
+      timestamp: '2026-06-04T02:57:30.000Z',
+      message: { content: 'edit' },
+    },
+    {
+      type: 'assistant',
+      timestamp: '2026-06-04T02:57:32.000Z',
+      message: {
+        id: 'm',
+        content: [{
+          type: 'tool_use',
+          id: 'tool_edit_1',
+          name: 'Edit',
+          input: { file_path: 'a', old_string: 'old', new_string: 'new' },
+        }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'tool_use',
+      },
+    },
+    {
+      // 子 Agent 风格的回执：没有 toolUseResult，只有文本结果。
+      type: 'user',
+      timestamp: '2026-06-04T02:57:33.000Z',
+      message: {
+        content: [{ type: 'tool_result', tool_use_id: 'tool_edit_1', content: 'edited' }],
+      },
+    },
+    {
+      type: 'assistant',
+      timestamp: '2026-06-04T02:57:34.000Z',
+      message: {
+        id: 'final',
+        content: [{ type: 'text', text: 'done' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+      },
+    },
+  ]);
+  expect(runHook('post-tool-use', {
+    session_id: sessionId,
+    hook_event_name: 'PostToolUse',
+    tool_name: 'Edit',
+    tool_use_id: 'tool_edit_1',
+    tool_input: { file_path: 'a', old_string: 'old', new_string: 'new' },
+    tool_response: {
+      filePath: 'a',
+      oldString: 'old',
+      newString: 'new',
+      originalFile: 'old',
+      structuredPatch: [{ lines: ['-old', '+new'] }],
+      userModified: false,
+      replaceAll: false,
+    },
+  }).status).toBe(0);
+  expect(runHook('stop', {
+    session_id: sessionId,
+    stop_reason: 'end_turn',
+    transcript_path: transcriptPath,
+  }).status).toBe(0);
+
+  const records = readJsonlRecords();
+  const result = records.find(
+    (record) => record['event.name'] === 'tool.result'
+      && record['gen_ai.tool.call.id'] === 'tool_edit_1',
+  );
+  expect(result['gen_ai.tool.call.result']).toMatchObject({
+    filePath: 'a',
+    structuredPatch: [{ lines: ['-old', '+new'] }],
+  });
+  const { CodeChangeProcessor } = await import(
+    '../../../../src/normalization/code-change-processor.ts'
+  );
+  new CodeChangeProcessor().enrich(records);
+  expect(result['gen_ai.code.lines_added']).toBe(1);
+  expect(result['gen_ai.code.lines_deleted']).toBe(1);
+  // 消费后不留证据文件，避免源码差异长期落盘。
+  expect(fs.existsSync(path.join(
+    DATA_DIR, 'state', 'claude-code', 'tool-evidence', sessionId,
+  ))).toBe(false);
+});
+
+test('子 Agent transcript 缺少原生差异时用 PostToolUse 回执补全行数', async () => {
+  const sessionId = 'subagent-evidence';
+  const agentId = 'evidence-1';
+  const parentPath = parentTranscriptWithAgent(sessionId, agentId);
+  writeSubagentTranscript(sessionId, agentId, [
+    {
+      type: 'user',
+      promptId: 'p',
+      timestamp: '2026-06-04T02:58:00.000Z',
+      message: { content: [{ type: 'text', text: 'edit the file' }] },
+    },
+    {
+      type: 'assistant',
+      timestamp: '2026-06-04T02:58:02.000Z',
+      message: {
+        id: 'child_m1',
+        content: [{
+          type: 'tool_use',
+          id: 'tool_child_edit',
+          name: 'Edit',
+          input: { file_path: 'b', old_string: 'before', new_string: 'after' },
+        }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'tool_use',
+      },
+    },
+    {
+      // Claude Desktop 子 Agent 的真实形态：结果记录没有 toolUseResult。
+      type: 'user',
+      timestamp: '2026-06-04T02:58:03.000Z',
+      message: {
+        content: [{ type: 'tool_result', tool_use_id: 'tool_child_edit', content: 'updated' }],
+      },
+    },
+    {
+      type: 'assistant',
+      timestamp: '2026-06-04T02:58:04.000Z',
+      message: {
+        id: 'child_m2',
+        content: [{ type: 'text', text: 'done' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+      },
+    },
+  ]);
+  expect(runHook('post-tool-use', {
+    session_id: sessionId,
+    hook_event_name: 'PostToolUse',
+    tool_name: 'Edit',
+    tool_use_id: 'tool_child_edit',
+    agent_id: agentId,
+    agent_type: 'general-purpose',
+    tool_input: { file_path: 'b', old_string: 'before', new_string: 'after' },
+    tool_response: {
+      filePath: 'b',
+      structuredPatch: [{ lines: ['-before', '+after'] }],
+    },
+  }).status).toBe(0);
+  expect(runHook('stop', {
+    session_id: sessionId,
+    stop_reason: 'end_turn',
+    transcript_path: parentPath,
+  }).status).toBe(0);
+
+  const records = readJsonlRecords();
+  const result = records.find(
+    (record) => record['event.name'] === 'tool.result'
+      && record['gen_ai.tool.call.id'] === 'tool_child_edit',
+  );
+  expect(result['gen_ai.agent.scope']).toBe('subagent');
+  expect(result['gen_ai.tool.call.result']).toMatchObject({
+    filePath: 'b',
+    structuredPatch: [{ lines: ['-before', '+after'] }],
+  });
+  const { CodeChangeProcessor } = await import(
+    '../../../../src/normalization/code-change-processor.ts'
+  );
+  new CodeChangeProcessor().enrich(records);
+  expect(result['gen_ai.code.change_status']).toBe('measured');
+  expect(result['gen_ai.code.lines_added']).toBe(1);
+  expect(result['gen_ai.code.lines_deleted']).toBe(1);
+});
+
+test('PostToolUse 回执为缺少原生差异的 Write 创建补全内容行数', async () => {
+  const sessionId = 'write-post-evidence';
+  const transcriptPath = writeTranscript(sessionId, [
+    {
+      type: 'user',
+      promptId: 'p',
+      timestamp: '2026-06-04T02:59:00.000Z',
+      message: { content: 'write' },
+    },
+    {
+      type: 'assistant',
+      timestamp: '2026-06-04T02:59:02.000Z',
+      message: {
+        id: 'm',
+        content: [{
+          type: 'tool_use',
+          id: 'tool_write_1',
+          name: 'Write',
+          input: { file_path: 'c', content: 'a\n\nb\n' },
+        }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'tool_use',
+      },
+    },
+    {
+      type: 'user',
+      timestamp: '2026-06-04T02:59:03.000Z',
+      message: {
+        content: [{ type: 'tool_result', tool_use_id: 'tool_write_1', content: 'created' }],
+      },
+    },
+    {
+      type: 'assistant',
+      timestamp: '2026-06-04T02:59:04.000Z',
+      message: {
+        id: 'final',
+        content: [{ type: 'text', text: 'done' }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+        stop_reason: 'end_turn',
+      },
+    },
+  ]);
+  expect(runHook('post-tool-use', {
+    session_id: sessionId,
+    hook_event_name: 'PostToolUse',
+    tool_name: 'Write',
+    tool_use_id: 'tool_write_1',
+    tool_input: { file_path: 'c', content: 'a\n\nb\n' },
+    tool_response: {
+      type: 'create',
+      filePath: 'c',
+      content: 'a\n\nb\n',
+      structuredPatch: [],
+      originalFile: null,
+    },
+  }).status).toBe(0);
+  expect(runHook('stop', {
+    session_id: sessionId,
+    stop_reason: 'end_turn',
+    transcript_path: transcriptPath,
+  }).status).toBe(0);
+
+  const records = readJsonlRecords();
+  const { CodeChangeProcessor } = await import(
+    '../../../../src/normalization/code-change-processor.ts'
+  );
+  new CodeChangeProcessor().enrich(records);
+  const result = records.find(
+    (record) => record['event.name'] === 'tool.result'
+      && record['gen_ai.tool.call.id'] === 'tool_write_1',
+  );
+  expect(result['gen_ai.code.lines_added']).toBe(3);
+  expect(result['gen_ai.code.lines_deleted']).toBe(0);
+  expect(result['gen_ai.code.files_changed']).toBe(1);
+});
+
+test('PostToolUse 只为可测量的编辑缓存证据', () => {
+  const sessionId = 'post-evidence-scope';
+  const buffer = path.join(DATA_DIR, 'state', 'claude-code', 'tool-evidence', sessionId);
+
+  expect(runHook('post-tool-use', {
+    session_id: sessionId,
+    tool_name: 'Bash',
+    tool_use_id: 'tool_bash_1',
+    tool_response: { output: 'ok', structuredPatch: [{ lines: ['+x'] }] },
+  }).status).toBe(0);
+  expect(fs.existsSync(buffer)).toBe(false);
+
+  expect(runHook('post-tool-use', {
+    session_id: sessionId,
+    tool_name: 'Edit',
+    tool_use_id: 'tool_edit_no_patch',
+    tool_response: { filePath: 'a', originalFile: 'old' },
+  }).status).toBe(0);
+  expect(fs.existsSync(buffer)).toBe(false);
+});

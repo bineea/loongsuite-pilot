@@ -10,6 +10,7 @@
     "settingsPath": "~/.claude/settings.json",
     "events": [
       "PreToolUse",
+      "PostToolUse",
       "Stop",
       "StopFailure",
       "SubagentStart",
@@ -19,7 +20,8 @@
     "format": "nested",
     "matcher": "*",
     "eventMatchers": {
-      "PreToolUse": "Bash"
+      "PreToolUse": "Bash",
+      "PostToolUse": "Edit|Write|MultiEdit"
     },
     "eventSubcommand": "kebab-case",
     "replaceHookCommands": [
