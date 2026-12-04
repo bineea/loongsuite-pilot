@@ -59,6 +59,13 @@ import {
   parseClaudeTranscript,
 } from './claude-code/transcript-parser.mjs';
 import {
+  appendToolEvidence,
+  consumeToolEvidence,
+  extractEditEvidence,
+  loadToolEvidence,
+  reapToolEvidence,
+} from './claude-code/tool-evidence.mjs';
+import {
   convertInputMessages,
   convertOutputMessages,
   mapStopReason,
@@ -335,6 +342,7 @@ function reapSessionDir(dir, now) {
 function reapStaleIntercept(sessionId) {
   const now = Date.now();
   reapSessionDir(interceptSessionDir(sessionId), now);
+  reapToolEvidence(pilotDataDir());
 
   const root = path.join(pilotDataDir(), 'intercept', AGENT_ID);
   let sessions;
@@ -445,6 +453,22 @@ function cmdPreToolUse() {
       updatedInput,
     },
   })}\n`);
+}
+
+/**
+ * PostToolUse 只在工具成功后触发；子 Agent 的 transcript 不回传 toolUseResult，
+ * 因此这里把原生 tool_response 暂存为 Stop 构建 tool.result 时的后备证据。
+ */
+function cmdPostToolUse() {
+  const event = tryReadStdin();
+  if (isCursorCaller(event)) return;
+  const sessionId = requireSessionId(event, 'post_tool_use');
+  if (!sessionId) return;
+  const toolUseId = typeof event.tool_use_id === 'string' ? event.tool_use_id : '';
+  if (!toolUseId) return;
+  const evidence = extractEditEvidence(event.tool_name, event.tool_response);
+  if (!evidence) return;
+  appendToolEvidence(pilotDataDir(), { sessionId, toolUseId, evidence });
 }
 
 function skillAttributes(skillLoad, fallbackName) {
@@ -753,10 +777,11 @@ function buildSubagentRecords({
   cwd,
   intercept,
   attemptContext,
+  toolEvidence = null,
 }) {
   const childTranscriptPath = resolveSubagentTranscriptPath(parentTranscriptPath, link.agentId);
   if (!childTranscriptPath || !fs.existsSync(childTranscriptPath)) {
-    return { records: [], mergedResponseIds: new Set(), consumedAttemptFiles: new Set() };
+    return { records: [], mergedResponseIds: new Set(), consumedAttemptFiles: new Set(), usedEvidenceIds: new Set() };
   }
 
   let childParseResult;
@@ -769,12 +794,13 @@ function buildSubagentRecords({
       errorType: 'parse_failed',
       errorMessage: err?.message || String(err),
     });
-    return { records: [], mergedResponseIds: new Set(), consumedAttemptFiles: new Set() };
+    return { records: [], mergedResponseIds: new Set(), consumedAttemptFiles: new Set(), usedEvidenceIds: new Set() };
   }
 
   const childRecords = [];
   const mergedResponseIds = new Set();
   const consumedAttemptFiles = new Set();
+  const usedEvidenceIds = new Set();
   let childHash = INITIAL_HASH;
   for (let childTurnIndex = 0; childTurnIndex < childParseResult.turns.length; childTurnIndex++) {
     const childBuild = buildTurnRecords(
@@ -788,10 +814,12 @@ function buildSubagentRecords({
       intercept,
       '',
       attemptContext,
+      toolEvidence,
     );
     childHash = childBuild.hash;
     for (const rid of childBuild.mergedResponseIds) mergedResponseIds.add(rid);
     for (const file of childBuild.consumedAttemptFiles) consumedAttemptFiles.add(file);
+    for (const id of childBuild.usedEvidenceIds) usedEvidenceIds.add(id);
 
     for (const childRecord of childBuild.records) {
       // The child prompt is already present in the first llm.request delta.
@@ -812,7 +840,7 @@ function buildSubagentRecords({
     }
   }
 
-  return { records: childRecords, mergedResponseIds, consumedAttemptFiles };
+  return { records: childRecords, mergedResponseIds, consumedAttemptFiles, usedEvidenceIds };
 }
 
 async function finalizePendingSubagentTurns(state) {
@@ -827,6 +855,8 @@ async function finalizePendingSubagentTurns(state) {
   const cwd = state.cwd || undefined;
   const intercept = loadInterceptForSession(sessionId);
   const mergedResponseIds = new Set();
+  const toolEvidence = loadToolEvidence(pilotDataDir(), sessionId);
+  const usedEvidenceIds = new Set();
   const attemptContext = {
     records: loadAttemptRecordsForSession(sessionId),
     consumed: new Set(),
@@ -864,11 +894,13 @@ async function finalizePendingSubagentTurns(state) {
         cwd,
         intercept,
         attemptContext,
+        toolEvidence,
       });
       extendBackgroundAgentResult(records, link, childBuild.records);
       records.push(...cleanRecords(childBuild.records, runtimeConfig));
       for (const rid of childBuild.mergedResponseIds) mergedResponseIds.add(rid);
       for (const file of childBuild.consumedAttemptFiles) consumedAttemptFiles.add(file);
+      for (const id of childBuild.usedEvidenceIds) usedEvidenceIds.add(id);
       link.completed = true;
       delete completedSubagents[link.agentId];
     }
@@ -896,6 +928,7 @@ async function finalizePendingSubagentTurns(state) {
   state.completed_subagents = completedSubagents;
   reapInterceptFiles(intercept, mergedResponseIds);
   reapAttemptFiles(consumedAttemptFiles);
+  consumeToolEvidence(pilotDataDir(), sessionId, usedEvidenceIds);
   reapStaleIntercept(sessionId);
 }
 
@@ -996,6 +1029,8 @@ async function exportSession(state, stopReason, stopPromptId = '') {
   // produce any files — merge logic safely no-ops in that case.
   const intercept = loadInterceptForSession(sessionId);
   const mergedResponseIds = new Set();
+  const toolEvidence = loadToolEvidence(pilotDataDir(), sessionId);
+  const usedEvidenceIds = new Set();
   const attemptContext = {
     records: loadAttemptRecordsForSession(sessionId),
     consumed: new Set(),
@@ -1011,6 +1046,7 @@ async function exportSession(state, stopReason, stopPromptId = '') {
       hash,
       mergedResponseIds: turnMerged,
       consumedAttemptFiles: turnAttemptFiles,
+      usedEvidenceIds: turnEvidenceIds,
     } = buildTurnRecords(
       turn,
       baseTurnCount + i,
@@ -1022,6 +1058,7 @@ async function exportSession(state, stopReason, stopPromptId = '') {
       intercept,
       promptIdFallback,
       attemptContext,
+      toolEvidence,
     );
     logHash = hash;
     if (turnMerged) {
@@ -1030,6 +1067,7 @@ async function exportSession(state, stopReason, stopPromptId = '') {
     for (const file of turnAttemptFiles) {
       consumedAttemptFiles.add(file);
     }
+    for (const id of turnEvidenceIds) usedEvidenceIds.add(id);
 
     const turnRecords = [...records];
     const backgroundLinks = [];
@@ -1053,6 +1091,7 @@ async function exportSession(state, stopReason, stopPromptId = '') {
           cwd,
           intercept,
           attemptContext,
+          toolEvidence,
         });
         if (link.isBackground) {
           extendBackgroundAgentResult(turnRecords, link, childBuild.records);
@@ -1060,6 +1099,7 @@ async function exportSession(state, stopReason, stopPromptId = '') {
         turnRecords.push(...childBuild.records);
         for (const rid of childBuild.mergedResponseIds) mergedResponseIds.add(rid);
         for (const file of childBuild.consumedAttemptFiles) consumedAttemptFiles.add(file);
+        for (const id of childBuild.usedEvidenceIds) usedEvidenceIds.add(id);
         if (completion) delete state.completed_subagents[link.agentId];
       }
     }
@@ -1089,6 +1129,7 @@ async function exportSession(state, stopReason, stopPromptId = '') {
   // earlier turns. Failure is silent — host process must not be impacted.
   reapInterceptFiles(intercept, mergedResponseIds);
   reapAttemptFiles(consumedAttemptFiles);
+  consumeToolEvidence(pilotDataDir(), sessionId, usedEvidenceIds);
   reapStaleIntercept(sessionId);
 }
 
@@ -1223,6 +1264,7 @@ function buildTurnRecords(
   intercept,
   promptIdFallback = '',
   attemptContext = null,
+  toolEvidence = null,
 ) {
   const records = [];
   const turnId = `${sessionId}:t${turnIndex + 1}`;
@@ -1234,6 +1276,7 @@ function buildTurnRecords(
   // intercept files after JSONL is flushed.
   const mergedResponseIds = new Set();
   const consumedAttemptFiles = new Set();
+  const usedEvidenceIds = new Set();
 
   const turnContext = readTurnContext(
     pilotDataDir(),
@@ -1523,6 +1566,10 @@ function buildTurnRecords(
 
       // tool.result (only if we have a result timestamp)
       if (timestamps.result) {
+        // Subagent transcripts carry no native toolUseResult; the PostToolUse
+        // buffer is the only source of the actual applied diff there.
+        const toolChangeEvidence = timestamps.codeChangeEvidence ?? toolEvidence?.get(toolId);
+        if (toolEvidence?.has(toolId)) usedEvidenceIds.add(toolId);
         const resultRecord = {
           time_unix_nano: isoToUnixNanos(timestamps.result),
           'event.id': crypto.randomUUID(),
@@ -1533,7 +1580,7 @@ function buildTurnRecords(
           'gen_ai.step.id': owner.stepId,
           'gen_ai.tool.name': toolName,
           'gen_ai.tool.call.id': toolId,
-          'gen_ai.tool.call.result': toJsonValue(timestamps.codeChangeEvidence ? { ...timestamps.codeChangeEvidence, output: timestamps.resultContent || '' } : timestamps.resultContent || ''),
+          'gen_ai.tool.call.result': toJsonValue(toolChangeEvidence ? { ...toolChangeEvidence, output: timestamps.resultContent || '' } : timestamps.resultContent || ''),
           'tool.result.status': timestamps.isError ? 'error' : 'success',
           ...skillFields,
         };
@@ -1603,13 +1650,14 @@ function buildTurnRecords(
     return 0;
   });
 
-  return { records, hash: runningHash, mergedResponseIds, consumedAttemptFiles };
+  return { records, hash: runningHash, mergedResponseIds, consumedAttemptFiles, usedEvidenceIds };
 }
 
 // ─── dispatcher ───
 
 const DISPATCH = {
   'pre-tool-use': cmdPreToolUse,
+  'post-tool-use': cmdPostToolUse,
   'stop': cmdStop,
   'stop-failure': cmdStopFailure,
   'subagent-start': cmdSubagentStart,

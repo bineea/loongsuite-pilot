@@ -19,6 +19,7 @@
 | Codex `apply_patch` | 调用中的完整 `Update File` 补丁 + 对应结果明确成功；统计更新补丁中的新增、删除行 | `Add File` 与 `Move to` 均可能覆盖已有目标文件，缺少目标原文时与整文件删除一样标为未测量；失败不计 |
 | Codex Desktop 内层文件编辑 | 原生 `item_completed / FileChange`、`exec-` 操作 ID、成功状态与完整 `update.unified_diff`；支持外层 `exec` 包裹的编辑和子 Agent | 没有原生回执、差异截断、创建/删除缺少原文或涉及移动时仍不猜测 |
 | Claude Code `Edit` | 成功结果中的原生 `structuredPatch` | 只有替换参数而没有实际应用结果，不猜测替换次数 |
+| Claude Code 子 Agent 的 `Edit`/`MultiEdit`/`Write` | PostToolUse 成功回执的原生 `tool_response`：`structuredPatch`；`Write` 创建时带回执中的完整内容 | transcript 与 PostToolUse 回执都没有差异证据，或回执超过上限时标为未测量；不用 `old_string`/`new_string` 参数反推 |
 | Claude Code `Write` | 明确的原生创建结果及内容，或覆盖结果中的差异 | 旧文件覆盖缺少原文/差异，标为未测量 |
 | 其他 Agent | 相同的成功编辑证据格式由统一处理器识别 | 不支持的工具格式标为未测量，可继续扩展解析器 |
 | Shell / Bash / PowerShell / code-mode `exec` | 不执行或解析脚本推断写入；桌面端有独立原生 `FileChange` 回执时按上一行计量 | 外层调用仍可显示未测量；没有原生文件差异的脚本写入无法计量 |
@@ -30,6 +31,8 @@
 更新补丁使用行级差异消除替换块中的共同内容，包括重复行和空行。每次操作最多计算 100 万个差异单元，单份证据上限 2 MiB；超出预算标为未测量，不退回不准确的估算。一份混合补丁中若有无法测量的文件，整个操作标为未测量，避免把局部计数伪装成完整结果。
 
 Claude hook 会从原生 transcript 中保留统计必要的编辑结果。使用已有安装时需要重新部署增强版 hook，旧 hook 已丢弃的差异无法自动恢复。采集器在脱敏前计算数值，随后沿用现有脱敏与输出管道，不新增源码快照库。
+
+Claude Code 的子 Agent transcript 不回传 `toolUseResult`，因此主会话之外的 `Edit`/`MultiEdit`/`Write` 还需要 PostToolUse 原生回执：hook 只在工具成功后把 `tool_response` 中有界的 `structuredPatch` 或创建内容按 `tool_use_id` 暂存，Stop 构建 `tool.result` 时仅在 transcript 缺少差异时使用，渲染后立即删除。该缓冲不保存工作区文件、`originalFile` 或工具参数。升级前已经在子 Agent 中发生的编辑没有可恢复的差异证据，不会被补算。
 
 ## 事件和看板
 
