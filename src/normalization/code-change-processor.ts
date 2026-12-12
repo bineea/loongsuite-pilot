@@ -242,6 +242,100 @@ function desktopEvidence(result: Record<string, JsonValue> | undefined): Evidenc
   return { counts, fileCounts };
 }
 
+const ANTIGRAVITY_SINGLE_EDIT_RE = /^Made \d+ replacements? in (.+?)(?: starting at line \d+)? \(\+(\d+)\/-(\d+) lines?\)\.?$/;
+const ANTIGRAVITY_MULTI_EDIT_RE = /^Applied \d+ edits? \(\d+ replacements?\) in (.+?) \(\+(\d+)\/-(\d+) lines?\)\.?$/;
+
+function nonnegativeSafeInt(value: JsonValue | undefined): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function stripAntigravityHeader(text: string): string {
+  return text.replace(/^Created At:[^\r\n]*\r?\n(?:Completed At:[^\r\n]*\r?\n)?/, '').trim();
+}
+
+function antigravityEditEvidence(
+  result: Record<string, JsonValue> | undefined,
+  text: string,
+  fallbackPath?: string,
+): Evidence {
+  if (result?.source === 'antigravity.edit_file') {
+    const added = nonnegativeSafeInt(result.added);
+    const deleted = nonnegativeSafeInt(result.deleted);
+    if (added !== undefined && deleted !== undefined) {
+      const files = added + deleted > 0 ? 1 : 0;
+      const filePath = typeof result.path === 'string' && result.path ? result.path : fallbackPath;
+      return {
+        counts: { added, deleted, files },
+        ...(filePath ? { fileCounts: [{ path: filePath, added, deleted, files }] } : {}),
+      };
+    }
+  }
+  const body = stripAntigravityHeader(text);
+  const match = ANTIGRAVITY_SINGLE_EDIT_RE.exec(body) ?? ANTIGRAVITY_MULTI_EDIT_RE.exec(body);
+  if (!match) return { reason: 'missing_patch' };
+  const added = Number(match[2]);
+  const deleted = Number(match[3]);
+  if (!Number.isSafeInteger(added) || !Number.isSafeInteger(deleted) || added < 0 || deleted < 0) {
+    return { reason: 'invalid_patch' };
+  }
+  const files = added + deleted > 0 ? 1 : 0;
+  const filePath = match[1] || fallbackPath;
+  return {
+    counts: { added, deleted, files },
+    ...(filePath ? { fileCounts: [{ path: filePath, added, deleted, files }] } : {}),
+  };
+}
+
+function antigravityWriteEvidence(
+  result: Record<string, JsonValue> | undefined,
+  fallbackPath?: string,
+): Evidence {
+  if (result?.source !== 'antigravity.write_file') {
+    return nativeEvidence(result);
+  }
+  const filePath = typeof result.path === 'string' && result.path ? result.path : fallbackPath;
+  const mode = result.mode;
+  if (mode === 'too_large') return { reason: 'evidence_too_large' };
+  if (mode === 'diff_budget_exceeded') return { reason: 'diff_budget_exceeded' };
+  if (mode === 'binary') return { reason: 'binary_file' };
+  if (mode === 'create') {
+    if (typeof result.content === 'string') {
+      if (Buffer.byteLength(result.content) > MAX_PATCH_BYTES) {
+        return { reason: 'evidence_too_large' };
+      }
+      const counts = { added: physicalLines(result.content), deleted: 0, files: 1 };
+      return {
+        counts,
+        ...(filePath ? { fileCounts: [{ path: filePath, ...counts }] } : {}),
+      };
+    }
+    const added = nonnegativeSafeInt(result.added);
+    if (added !== undefined) {
+      const counts = { added, deleted: 0, files: 1 };
+      return {
+        counts,
+        ...(filePath ? { fileCounts: [{ path: filePath, ...counts }] } : {}),
+      };
+    }
+    return { reason: 'missing_original_content' };
+  }
+  if (mode === 'overwrite' || mode === 'append') {
+    const added = nonnegativeSafeInt(result.added);
+    const deleted = nonnegativeSafeInt(result.deleted);
+    if (added !== undefined && deleted !== undefined) {
+      const files = added + deleted > 0 ? 1 : 0;
+      const counts = { added, deleted, files };
+      return {
+        counts,
+        ...(filePath ? { fileCounts: [{ path: filePath, ...counts }] } : {}),
+      };
+    }
+  }
+  return { reason: 'missing_original_content' };
+}
+
 /** 只缓存有界数字证据，结果重放可复用调用；不保留源码或读取工作区文件。 */
 export class CodeChangeProcessor {
   private readonly calls = new Map<
@@ -274,7 +368,7 @@ export class CodeChangeProcessor {
         const name = this.toolName(entry['gen_ai.tool.name']);
         if (key && name.length <= 256) {
           const argumentsValue = object(entry['gen_ai.tool.call.arguments']);
-          const filePath = argumentsValue?.file_path ?? argumentsValue?.filePath ?? argumentsValue?.path;
+          const filePath = argumentsValue?.Path ?? argumentsValue?.file_path ?? argumentsValue?.filePath ?? argumentsValue?.path;
           const workspace = typeof entry['workspace.path'] === 'string' ? entry['workspace.path'] : undefined;
           const evidence = name === 'apply_patch' ? callEvidence(entry['gen_ai.tool.call.arguments']) : { reason: 'unsupported_tool' };
           if (evidence.fileCounts) evidence.fileCounts = evidence.fileCounts.map(file => ({...file, path:absoluteCodePath(file.path,workspace) ?? ''}));
@@ -297,6 +391,13 @@ export class CodeChangeProcessor {
       if (name === 'codex_file_change') {
         // 原始 diff 只用于内存计量，持久化输出保留来源和数字，不复制用户源码。
         entry['gen_ai.tool.call.result'] = { source: 'codex.item_completed.FileChange' };
+      } else if (name === 'edit_file' && result?.source === 'antigravity.edit_file') {
+        entry['gen_ai.tool.call.result'] = { source: 'antigravity.edit_file' };
+      } else if (name === 'write_file' && result?.source === 'antigravity.write_file') {
+        entry['gen_ai.tool.call.result'] = {
+          source: 'antigravity.write_file',
+          ...(typeof result.mode === 'string' ? { mode: result.mode } : {}),
+        };
       }
       const text =
         typeof result?.output === 'string'
@@ -311,7 +412,7 @@ export class CodeChangeProcessor {
       delete entry['gen_ai.code.repositories'];
       this.fileEvidence.delete(entry);
       if (
-        /^(read|read_file|readfile|glob|grep|search|list_directory|ls|web_search|tool_search)$/.test(
+        /^(read|read_file|readfile|glob|grep|search|list_directory|ls|web_search|tool_search|update_focus|update_steps|manage_task|send_message|define_subagent|invoke_subagent|manage_subagents|schedule|ask_question|search_web|search_marketplace|list_plugin_accounts|swarm|run_workflow)$/.test(
           name,
         )
       ) {
@@ -344,6 +445,18 @@ export class CodeChangeProcessor {
       } else if (name === 'apply_patch') {
         evidence = /^Success\. Updated the following files:\r?\n/m.test(text)
           ? (call?.evidence ?? { reason: 'missing_call' })
+          : { reason: 'missing_success_evidence' };
+      } else if (name === 'edit_file') {
+        const success =
+          entry['tool.result.status'] === 'success' || result?.success === true;
+        evidence = success
+          ? antigravityEditEvidence(result, text, call?.filePath)
+          : { reason: 'missing_success_evidence' };
+      } else if (name === 'write_file') {
+        const success =
+          entry['tool.result.status'] === 'success' || result?.success === true;
+        evidence = success
+          ? antigravityWriteEvidence(result, call?.filePath)
           : { reason: 'missing_success_evidence' };
       } else if (
         name === 'edit' ||

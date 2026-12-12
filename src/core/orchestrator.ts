@@ -75,6 +75,7 @@ import { OpenClawPluginInput, ensureOpenClawPluginLogDir } from '../inputs/openc
 import { WukongInput } from '../inputs/wukong/wukong-input.js';
 import { WorkBuddyInput } from '../inputs/workbuddy/workbuddy-input.js';
 import { DoubaoWorkInput } from '../inputs/doubao-work/doubao-work-input.js';
+import { AntigravityTranscriptInput } from '../inputs/antigravity-transcript/antigravity-transcript-input.js';
 
 import { LogRetentionService } from './log-retention-service.js';
 import { CorrelationStore } from './upstream-link/correlation-store.js';
@@ -161,6 +162,8 @@ export class Orchestrator extends EventEmitter {
     'workbuddy': 'workbuddy',
     'doubao-work': 'doubao-work',
     'dsh-log': 'dsh',
+    'antigravity-transcript': 'antigravity',
+    'antigravity-cli-transcript': 'antigravity-cli',
   };
 
   private readonly config: AnalyticsConfig;
@@ -768,6 +771,7 @@ export class Orchestrator extends EventEmitter {
       targets.push({
         agentId: def.id,
         settingsPath: def.hook.settingsPath,
+        hookRootKey: def.hook.hookRootKey,
         settingsSyntax: def.hook.settingsSyntax,
         expectedHooks: def.hook.events,
         markers: [scriptName],
@@ -1896,6 +1900,25 @@ export class Orchestrator extends EventEmitter {
         && this.agentControlManager.resolveEnabled('doubao-work', listenerCfg['doubao-work']?.enabled ?? true),
       pollIntervalMs: listenerCfg['doubao-work']?.pollInterval,
     }));
+
+    // --- Antigravity Desktop & CLI (local transcript_full.jsonl polling + PreToolUse write evidence) ---
+    for (const product of ['antigravity', 'antigravity-cli'] as const) {
+      const listenerId = product === 'antigravity-cli' ? 'antigravity-cli-transcript' : 'antigravity-transcript';
+      const agInput = new AntigravityTranscriptInput({
+        product,
+        stateStore: this.stateStore,
+        dataDir: this.dataDir,
+        pollIntervalMs: listenerCfg[listenerId]?.pollInterval,
+      });
+      this.inputManager.registerInput(agInput);
+      entries.push(this.inputManager.buildDetectionEntry(agInput, {
+        watchPaths: AntigravityTranscriptInput.getWatchPaths(product),
+        isAvailable: () => AntigravityTranscriptInput.checkAvailability(product),
+        enabled: () => this.isAgentGatedEnabled(Orchestrator.LISTENER_AGENT_MAP[listenerId])
+          && this.agentControlManager.resolveEnabled(listenerId, listenerCfg[listenerId]?.enabled ?? true),
+        pollIntervalMs: listenerCfg[listenerId]?.pollInterval,
+      }));
+    }
 
     return entries;
   }

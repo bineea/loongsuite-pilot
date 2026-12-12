@@ -52,6 +52,14 @@ export interface InterceptorHookConfig {
 export interface AgentHookConfig {
   settingsPath: string;
   /**
+   * Top-level key in settingsPath that holds event arrays. Defaults to
+   * `"hooks"` (Claude/Codex/Cursor/Qoder). Antigravity uses named top-level
+   * hook blocks in `~/.gemini/config/hooks.json`, e.g. `"loongsuite-pilot-antigravity"`.
+   */
+  hookRootKey?: string;
+  /** Optional per-handler timeout in seconds written onto the command entry. */
+  timeout?: number;
+  /**
    * Syntax accepted by the owning agent's settings file. Defaults to strict
    * JSON. JSONC files are edited in place so comments and unrelated formatting
    * survive hook installation.

@@ -57,7 +57,10 @@ function wrapLegacyPs1Command(cmd: string): string {
 }
 
 function wrapPs1Command(cmd: string, agentId: string): string {
-  if (process.platform !== 'win32' || (agentId !== 'codex' && agentId !== 'grok-build')) {
+  if (
+    process.platform !== 'win32'
+    || (agentId !== 'codex' && agentId !== 'grok-build' && agentId !== 'antigravity' && agentId !== 'antigravity-cli')
+  ) {
     return wrapLegacyPs1Command(cmd);
   }
 
@@ -195,7 +198,7 @@ export class HookStrategy implements DeployStrategy {
     }
 
     try {
-      const ensureSettings = () => this.ensureSettingsFile(hookConfig.settingsPath);
+      const ensureSettings = () => this.ensureSettingsFile(hookConfig.settingsPath, hookConfig.hookRootKey);
       if (def.id === 'claude-code') await withClaudeSettingsLock(hookConfig.settingsPath, ensureSettings);
       else await ensureSettings();
 
@@ -491,7 +494,7 @@ export class HookStrategy implements DeployStrategy {
       agentId: def.id,
       settingsPath: hookConfig.settingsPath,
       settingsSyntax: hookConfig.settingsSyntax,
-      hookJsonPath: ['hooks', event],
+      hookJsonPath: [hookConfig.hookRootKey ?? 'hooks', event],
       hookCommand: formatHookCommand(
         interceptor.hookCommand, event, hookConfig.eventSubcommand, def.id,
       ),
@@ -512,13 +515,14 @@ export class HookStrategy implements DeployStrategy {
       agentId: def.id,
       settingsPath: hookConfig.settingsPath,
       settingsSyntax: hookConfig.settingsSyntax,
-      hookJsonPath: ['hooks', event],
+      hookJsonPath: [hookConfig.hookRootKey ?? 'hooks', event],
       hookCommand: formatHookCommand(
         hookConfig.hookCommand, event, hookConfig.eventSubcommand, def.id,
       ),
       matcher: hookConfig.eventMatchers?.[event] ?? hookConfig.matcher,
       useNestedFormat: hookConfig.format === 'nested',
       shell: process.platform === 'win32' ? hookConfig.winShell : undefined,
+      timeout: hookConfig.timeout,
       replaceHookCommands: [
         ...(hookConfig.replaceHookCommands ?? []),
         ...legacyHookCommands(
@@ -538,7 +542,7 @@ export class HookStrategy implements DeployStrategy {
         agentId: def.id,
         settingsPath: hookConfig.settingsPath,
         settingsSyntax: hookConfig.settingsSyntax,
-        hookJsonPath: ['hooks', event],
+        hookJsonPath: [hookConfig.hookRootKey ?? 'hooks', event],
         hookCommand: formatHookCommand(
           hookConfig.hookCommand, event, hookConfig.eventSubcommand, def.id,
         ),
@@ -704,11 +708,12 @@ export class HookStrategy implements DeployStrategy {
    * Cursor's hooks.json requires a `version` field; Codex's does NOT
    * (Codex uses `#[serde(deny_unknown_fields)]` and only allows `hooks`).
    */
-  private async ensureSettingsFile(settingsPath: string): Promise<void> {
+  private async ensureSettingsFile(settingsPath: string, hookRootKey?: string): Promise<void> {
     const isHooksJson = settingsPath.endsWith('hooks.json');
     if (!isHooksJson) return;
 
-    const needsVersion = isHooksJson && settingsPath.includes('.cursor');
+    const customNamedRoot = !!hookRootKey && hookRootKey !== 'hooks';
+    const needsVersion = !customNamedRoot && isHooksJson && settingsPath.includes('.cursor');
     const existed = await fileExists(settingsPath);
     const existing = await readJsonFile<Record<string, unknown>>(settingsPath);
     if (existed && !existing) {
@@ -717,7 +722,7 @@ export class HookStrategy implements DeployStrategy {
         throw new Error(`refusing to overwrite invalid settings: ${settingsPath}`);
       }
 
-      const initial: Record<string, unknown> = { hooks: {} };
+      const initial: Record<string, unknown> = customNamedRoot ? {} : { hooks: {} };
       if (needsVersion) {
         initial.version = 1;
       }
@@ -729,7 +734,7 @@ export class HookStrategy implements DeployStrategy {
       return;
     }
     if (!existing) {
-      const initial: Record<string, unknown> = { hooks: {} };
+      const initial: Record<string, unknown> = customNamedRoot ? {} : { hooks: {} };
       if (needsVersion) {
         initial.version = 1;
       }

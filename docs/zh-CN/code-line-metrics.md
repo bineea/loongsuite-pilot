@@ -8,7 +8,7 @@
 - 统计文本文件物理行，包含空行、注释、配置文件及文档；不是语义代码行或最终 Git 留存行数。
 - 新增与删除分别累计，净增为新增减删除。同一文件反复修改会重复计入；回滚也是一次新的修改。
 - 文件数显示为“文件修改次数”，不能解释为独立文件总数。
-- 一般事件使用采集日志日期分桶；Codex Desktop 原生回执补采按原编辑日期归档。
+- 一般事件使用采集日志日期分桶；Codex Desktop 原生回执补采与 Antigravity / Antigravity CLI 补采均按原编辑日期归档。
 - “—”表示没有已测量的操作；“0”只有在有已测量操作且该项确实为零时出现。
 - “未测量操作”表示工具记录不足以确定文件差异，不表示这些操作一定写过文件，也不能当作漏采的代码行数。
 
@@ -21,6 +21,8 @@
 | Claude Code `Edit` | 成功结果中的原生 `structuredPatch` | 只有替换参数而没有实际应用结果，不猜测替换次数 |
 | Claude Code 子 Agent 的 `Edit`/`MultiEdit`/`Write` | PostToolUse 成功回执的原生 `tool_response`：`structuredPatch`；`Write` 创建时带回执中的完整内容 | transcript 与 PostToolUse 回执都没有差异证据，或回执超过上限时标为未测量；不用 `old_string`/`new_string` 参数反推 |
 | Claude Code `Write` | 明确的原生创建结果及内容，或覆盖结果中的差异 | 旧文件覆盖缺少原文/差异，标为未测量 |
+| Antigravity 客户端 / CLI `edit_file` | 本地 `transcript_full.jsonl` 中成功回执的原生 `(+新增/-删除 lines)` 与目标文件路径（自动覆盖主会话与子 Agent，支持 200 天内历史回补） | 执行报错、取消或缺少原生增删行回执时不猜测 |
+| Antigravity 客户端 / CLI `write_file` | 非覆盖创建（`!Overwrite && !Append` 且返回 `Created file.`）按内容物理行计量；`Overwrite=true` / `Append=true` 由 `PreToolUse` 钩子在写盘前于内存中判定新建或计算行级 LCS 差异，仅落盘有界数值证据并在消费后删除 | 升级/装钩子前已发生的 `Overwrite=true` 写入、超过 2 MiB、二进制文件或超出差异预算时标为未测量 |
 | 其他 Agent | 相同的成功编辑证据格式由统一处理器识别 | 不支持的工具格式标为未测量，可继续扩展解析器 |
 | Shell / Bash / PowerShell / code-mode `exec` | 不执行或解析脚本推断写入；桌面端有独立原生 `FileChange` 回执时按上一行计量 | 外层调用仍可显示未测量；没有原生文件差异的脚本写入无法计量 |
 

@@ -445,3 +445,60 @@ it('Move to 可能覆盖已有目标，缺少目标原文时未知', () => {
   expect(result['gen_ai.code.lines_added']).toBeUndefined();
   expect(result['gen_ai.code.lines_deleted']).toBeUndefined();
 });
+
+it('Antigravity 原生 edit_file 回执与 write_file 写前证据计量，非编辑工具标记 not_applicable', () => {
+  const processor = new CodeChangeProcessor();
+  const singleEdit = event('tool.result', {
+    'gen_ai.agent.type': 'antigravity',
+    'gen_ai.tool.name': 'edit_file',
+    'tool.result.status': 'success',
+    'gen_ai.tool.call.result': 'Created At: 2026-12-12T10:00:00+08:00\nCompleted At: 2026-12-12T10:00:01+08:00\nMade 1 replacement in /repo/a.ts starting at line 12 (+4/-1 lines).',
+  });
+  const multiEdit = event('tool.result', {
+    'gen_ai.agent.type': 'antigravity-cli',
+    'gen_ai.tool.name': 'edit_file',
+    'tool.result.status': 'success',
+    'gen_ai.tool.call.result': 'Applied 3 edits (3 replacements) in /repo/b.ts (+7/-3 lines).',
+  });
+  const writeOverwrite = event('tool.result', {
+    'gen_ai.agent.type': 'antigravity',
+    'gen_ai.tool.name': 'write_file',
+    'tool.result.status': 'success',
+    'gen_ai.tool.call.result': {
+      source: 'antigravity.write_file',
+      mode: 'overwrite',
+      path: '/repo/c.ts',
+      added: 5,
+      deleted: 2,
+    },
+  });
+  const nonEdit = event('tool.result', {
+    'gen_ai.agent.type': 'antigravity',
+    'gen_ai.tool.name': 'update_steps',
+    'tool.result.status': 'success',
+  });
+  processor.enrich([singleEdit, multiEdit, writeOverwrite, nonEdit]);
+  expect(singleEdit).toMatchObject({
+    'gen_ai.code.change_status': 'measured',
+    'gen_ai.code.lines_added': 4,
+    'gen_ai.code.lines_deleted': 1,
+    'gen_ai.code.files_changed': 1,
+  });
+  expect(multiEdit).toMatchObject({
+    'gen_ai.code.change_status': 'measured',
+    'gen_ai.code.lines_added': 7,
+    'gen_ai.code.lines_deleted': 3,
+    'gen_ai.code.files_changed': 1,
+  });
+  expect(writeOverwrite).toMatchObject({
+    'gen_ai.code.change_status': 'measured',
+    'gen_ai.code.lines_added': 5,
+    'gen_ai.code.lines_deleted': 2,
+    'gen_ai.code.files_changed': 1,
+  });
+  expect(writeOverwrite['gen_ai.tool.call.result']).toEqual({
+    source: 'antigravity.write_file',
+    mode: 'overwrite',
+  });
+  expect(nonEdit['gen_ai.code.change_status']).toBe('not_applicable');
+});

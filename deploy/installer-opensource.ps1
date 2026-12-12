@@ -2134,7 +2134,8 @@ function Remove-HookConfigs {
         (Join-Path $env:USERPROFILE ".claude\settings.json"),
         (Join-Path $env:USERPROFILE ".kiro\agents\pilot-kiro.json"),
         (Join-Path $env:USERPROFILE ".qwen\settings.json"),
-        (Join-Path $env:USERPROFILE ".workbuddy\settings.json")
+        (Join-Path $env:USERPROFILE ".workbuddy\settings.json"),
+        (Join-Path $env:USERPROFILE ".gemini\config\hooks.json")
     )
 
     foreach ($cfg in $configs) {
@@ -2161,6 +2162,20 @@ const cfg = process.argv[1];
 const marker = process.argv[2];
 try {
   const data = JSON.parse(fs.readFileSync(cfg, 'utf-8'));
+  const isAntigravity = cfg.replace(/\\/g, '/').endsWith('/.gemini/config/hooks.json');
+  if (isAntigravity) {
+    let changed = false;
+    for (const key of ['loongsuite-pilot-antigravity', 'loongsuite-pilot-antigravity-cli']) {
+      if (Object.prototype.hasOwnProperty.call(data, key)) {
+        delete data[key];
+        changed = true;
+      }
+    }
+    if (changed) {
+      fs.writeFileSync(cfg, JSON.stringify(data, null, 2) + '\n', 'utf-8');
+    }
+    process.exit(0);
+  }
   const hooks = data.hooks;
   if (!hooks || typeof hooks !== 'object') process.exit(0);
   let changed = false;

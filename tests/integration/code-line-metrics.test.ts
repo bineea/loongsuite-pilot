@@ -63,4 +63,105 @@ describe('文件修改证据到本地看板摘要', () => {
       await rm(dataDir, { recursive: true, force: true });
     }
   });
+
+  it('Antigravity 客户端与 CLI 分别汇总并按原始编辑日期分桶，且 HookStrategy 保留同文件第三方命名 hook', async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), 'pilot-ag-integration-'));
+    try {
+      const { HookManager } = await import('../../src/hooks/hook-manager.js');
+      const { HookStrategy } = await import('../../src/deployment/hook-strategy.js');
+      const hooksJsonPath = path.join(dataDir, 'gemini-hooks.json');
+      await writeFile(hooksJsonPath, JSON.stringify({
+        'orca-status': { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: 'echo orca' }] }] },
+      }, null, 2));
+      const strategy = new HookStrategy(new HookManager(path.join(dataDir, 'hooks'), path.join(dataDir, 'logs')));
+      const agDef = {
+        id: 'antigravity',
+        displayName: 'Antigravity',
+        deployMode: 'hook' as const,
+        detection: { paths: [], commands: [] },
+        hook: {
+          settingsPath: hooksJsonPath,
+          hookRootKey: 'loongsuite-pilot-antigravity',
+          events: ['PreToolUse'],
+          hookCommand: path.join(dataDir, 'hooks', 'antigravity-loongsuite-pilot-hook.sh') + ' antigravity',
+          format: 'nested' as const,
+          matcher: 'write_file',
+          eventSubcommand: 'kebab-case' as const,
+          timeout: 10,
+        },
+      };
+      expect(await strategy.needsDeploy(agDef)).toBe(true);
+      const deployResult = await strategy.deploy(agDef);
+      expect(deployResult.success).toBe(true);
+      expect(await strategy.needsDeploy(agDef)).toBe(false);
+      const deployedJson = JSON.parse(await readFile(hooksJsonPath, 'utf8'));
+      expect(deployedJson['orca-status']).toBeDefined();
+      expect(deployedJson['loongsuite-pilot-antigravity']?.PreToolUse?.[0]?.matcher).toBe('write_file');
+      expect(await strategy.undeploy(agDef)).toBe(true);
+      const undeployedJson = JSON.parse(await readFile(hooksJsonPath, 'utf8'));
+      expect(undeployedJson['orca-status']).toBeDefined();
+      expect(undeployedJson['loongsuite-pilot-antigravity']).toBeUndefined();
+
+      const manager = new InputManager();
+      const sink = new MockFlusher();
+      manager.setFlusher(sink);
+      const now = new Date();
+      const yesterday = new Date(now);
+      yesterday.setDate(yesterday.getDate() - 1);
+      const yesterdayStr = [
+        yesterday.getFullYear(),
+        String(yesterday.getMonth() + 1).padStart(2, '0'),
+        String(yesterday.getDate()).padStart(2, '0'),
+      ].join('-');
+      const today = getTodayDateString();
+
+      const appToday = buildAgentActivityEntry({
+        timestamp: now.getTime(),
+        'event.id': 'ag-app-today',
+        'event.name': 'tool.result',
+        'gen_ai.agent.type': 'antigravity',
+        'gen_ai.session.id': 'ag-s1',
+        'gen_ai.tool.call.id': 'step-2@100',
+        'gen_ai.tool.name': 'edit_file',
+        'tool.result.status': 'success',
+        'gen_ai.tool.call.result': { source: 'antigravity.edit_file', path: '/tmp/a.ts', added: 6, deleted: 2 },
+      });
+      const cliYesterday = buildAgentActivityEntry({
+        timestamp: yesterday.getTime(),
+        'event.id': 'ag-cli-yesterday',
+        'event.name': 'tool.result',
+        'gen_ai.agent.type': 'antigravity-cli',
+        'gen_ai.session.id': 'ag-cli-s1',
+        'gen_ai.tool.call.id': 'step-2@200',
+        'gen_ai.tool.name': 'edit_file',
+        'tool.result.status': 'success',
+        'gen_ai.tool.call.result': { source: 'antigravity.edit_file', path: '/tmp/b.ts', added: 10, deleted: 1 },
+      });
+      await manager.flushPreparedEntries([appToday, cliYesterday]);
+      const records = sink.batchCalls.flat().map(entry => projectLogEntry(entry));
+      const output = path.join(dataDir, 'logs', 'output');
+      await mkdir(output, { recursive: true });
+      await writeFile(path.join(output, `antigravity-${today}.jsonl`),
+        records.map(record => JSON.stringify(record)).join('\n') + '\n');
+
+      const config = { enabled: true, metricsSummaryIntervalMs: 60000, runtimeRefreshIntervalMs: 30000 };
+      await new MetricsSummaryWriter(dataDir, config).refresh();
+      const summary = JSON.parse(await readFile(path.join(dataDir, 'logs', 'metrics-summary.json'), 'utf8'));
+      expect(summary.ranges.today.codeChanges).toEqual([
+        {
+          agentType: 'antigravity', addedLines: 6, deletedLines: 2, filesChanged: 1,
+          measuredOperations: 1, unmeasuredOperations: 0, failedOperations: 0,
+        },
+      ]);
+      const yesterdayBucket = summary.codeChangeHistory.days.find((d: any) => d.day === yesterdayStr);
+      expect(yesterdayBucket?.codeChanges).toEqual([
+        {
+          agentType: 'antigravity-cli', addedLines: 10, deletedLines: 1, filesChanged: 1,
+          measuredOperations: 1, unmeasuredOperations: 0, failedOperations: 0,
+        },
+      ]);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
 });

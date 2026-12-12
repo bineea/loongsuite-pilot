@@ -1,0 +1,25 @@
+{
+  "id": "antigravity",
+  "displayName": "Antigravity",
+  "deployMode": "hook",
+  "detection": {
+    "paths": ["~/.gemini/antigravity"],
+    "commands": []
+  },
+  "hook": {
+    "settingsPath": "~/.gemini/config/hooks.json",
+    "hookRootKey": "loongsuite-pilot-antigravity",
+    "events": ["PreToolUse"],
+    "hookCommand": "$PILOT_DATA/hooks/antigravity-loongsuite-pilot-hook.sh antigravity",
+    "format": "nested",
+    "matcher": "write_file",
+    "eventMatchers": {
+      "PreToolUse": "write_file"
+    },
+    "eventSubcommand": "kebab-case",
+    "timeout": 10
+  },
+  "input": {
+    "type": "session-file-polling"
+  }
+}

@@ -174,7 +174,11 @@ async function readAnchor(file: string, offset: number): Promise<string> {
 function parseObservation(record: Record<string, unknown>, day: string): Observation | null {
   if (record['event.name'] !== 'tool.result' && record['event.name'] !== 'gen_ai.tool.result') return null;
   // 原生文件回执可能在升级后补采，归属编辑发生日而非当前输出文件日期。
-  if (record['gen_ai.tool.name'] === 'codex_file_change') {
+  if (
+    record['gen_ai.tool.name'] === 'codex_file_change'
+    || record['gen_ai.agent.type'] === 'antigravity'
+    || record['gen_ai.agent.type'] === 'antigravity-cli'
+  ) {
     const nanos = String(record.time_unix_nano ?? '');
     if (!/^\d{1,20}$/.test(nanos)) return null;
     const timestamp = Number(BigInt(nanos) / 1_000_000n);

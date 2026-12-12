@@ -827,6 +827,8 @@ function buildListenersConfig(
     workbuddy: { enabled: true, pollInterval: DEFAULT_POLL_INTERVAL_MS },
     'doubao-work': { enabled: true, pollInterval: DEFAULT_POLL_INTERVAL_MS },
     'hermes-agent-log': { enabled: true, pollInterval: DEFAULT_POLL_INTERVAL_MS },
+    'antigravity-transcript': { enabled: true, pollInterval: DEFAULT_POLL_INTERVAL_MS },
+    'antigravity-cli-transcript': { enabled: true, pollInterval: DEFAULT_POLL_INTERVAL_MS },
   };
 
   const result = { ...defaults };

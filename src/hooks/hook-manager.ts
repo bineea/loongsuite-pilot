@@ -210,6 +210,13 @@ export class HookManager {
       target[lastKey] = this.removeCommands(target[lastKey] as any[], commands);
       if ((target[lastKey] as any[]).length === 0) {
         delete target[lastKey];
+        if (
+          def.hookJsonPath.length === 2
+          && def.hookJsonPath[0] !== 'hooks'
+          && Object.keys(target).length === 0
+        ) {
+          delete settings[def.hookJsonPath[0]];
+        }
       }
 
       await writeJsonFile(def.settingsPath, settings);

@@ -19,6 +19,8 @@ const MAX_INTERCEPT_REPAIRS_PER_DAY = 3;
 export interface PluginCheckTarget {
   agentId: string;
   settingsPath: string;
+  /** Top-level key in settingsPath holding event arrays. Defaults to `"hooks"`. */
+  hookRootKey?: string;
   /** File syntax. Defaults to strict JSON. */
   settingsSyntax?: JsonSyntax;
   expectedHooks: string[];
@@ -518,7 +520,7 @@ export class HookWatchdog {
     target: PluginCheckTarget,
   ): string[] {
     const missing: string[] = [];
-    const hooksRoot = settings?.hooks as Record<string, unknown> | undefined;
+    const hooksRoot = settings?.[target.hookRootKey ?? 'hooks'] as Record<string, unknown> | undefined;
 
     for (const event of target.expectedHooks) {
       const arr = hooksRoot?.[event];
