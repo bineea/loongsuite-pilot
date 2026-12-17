@@ -15,7 +15,15 @@ export interface NativeFileChangeCursor {
   anchor?: string;
 }
 
-/** 只接受桌面端内层工具的原生回执；call_* 的直接 apply_patch 仍走原采集路径。 */
+/** 发出原生 FileChange 回执的客户端标识；Codex Desktop 与 Codex CLI 共用同一回执格式。 */
+const NATIVE_FILE_CHANGE_ORIGINATORS: ReadonlySet<string> = new Set(['Codex Desktop', 'orca_desktop']);
+
+/** 客户端是否按原生 item_completed / FileChange 回执上报文件修改。 */
+export function issuesNativeFileChanges(originator: string | undefined): boolean {
+  return typeof originator === 'string' && NATIVE_FILE_CHANGE_ORIGINATORS.has(originator);
+}
+
+/** 只接受桌面端/CLI code-mode 内层工具的原生回执；call_* 的直接 apply_patch 仍走原采集路径。 */
 export function nativeFileChangeEntry(record: Record<string, unknown>, cursor: NativeFileChangeCursor): AgentActivityEntry | null {
   const payload = record.payload as Record<string, unknown> | undefined;
   if (record.type !== 'event_msg' || payload?.type !== 'item_completed' || payload.thread_id !== cursor.owner) return null;

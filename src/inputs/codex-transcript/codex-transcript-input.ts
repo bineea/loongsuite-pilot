@@ -53,11 +53,13 @@ import {
   type CodexTranscriptSourceRecord,
 } from './codex-transcript-types.js';
 import { stringValue, timestampMs } from './codex-transcript-utils.js';
-import { nativeFileChangeEntry, type NativeFileChangeCursor } from './codex-native-file-change.js';
+import { issuesNativeFileChanges, nativeFileChangeEntry, type NativeFileChangeCursor } from './codex-native-file-change.js';
 import { DEFAULT_POLL_INTERVAL_MS } from '../../utils/poll-interval.js';
 
 const DEFAULT_SESSION_DIR = '~/.codex/sessions';
 const READ_CHUNK_SIZE = 1024 * 1024;
+// 原生回执支持规则的版本；规则变化时递增，使旧的“不支持”标记失效并触发一次重扫。
+const NATIVE_FILE_CHANGE_POLICY_VERSION = 'origins-v2';
 // Bound retained bytes before Buffer -> string conversion. Completed records
 // above this limit are explicitly quarantined; the native rollout is untouched.
 const MAX_JSONL_RECORD_BYTES = 128 * 1024 * 1024;
@@ -529,7 +531,7 @@ export class CodexTranscriptInput extends BaseInput {
     }
     const checkpoint = this.readCheckpoint(this.stateKey(filePath));
     const native = this.stateStore.get(this.stateKey(filePath)).extra?.codexFileChanges as NativeFileChangeCursor | undefined;
-    const needsNativeScan = this.transcriptMetaByPath.get(filePath)?.originator === 'Codex Desktop'
+    const needsNativeScan = issuesNativeFileChanges(this.transcriptMetaByPath.get(filePath)?.originator)
       && (!native || (native.offset < stat.size && native.tailEnd !== stat.size));
     if (!checkpoint || !rolloutCaughtUp(checkpoint, stat) || needsNativeScan) {
       this.rolloutIdleSnapshot.delete(filePath);
@@ -556,18 +558,25 @@ export class CodexTranscriptInput extends BaseInput {
     try { stat = await fs.stat(filePath); } catch { return 0; }
     const key = this.stateKey(filePath);
     const version = sourceVersion(stat);
-    if (this.stateStore.get(key).extra?.codexNativeUnsupportedVersion === version) return 0;
+    // 标记带规则版本前缀：允许列表扩充后，旧的纯版本标记不再命中，静态旧会话文件可被重新扫描一次。
+    const unsupportedMark = `${NATIVE_FILE_CHANGE_POLICY_VERSION}:${version}`;
+    if (this.stateStore.get(key).extra?.codexNativeUnsupportedVersion === unsupportedMark) return 0;
     if (!this.transcriptMetaByPath.has(filePath)) {
       const offset = await this.findOwnerOffset(filePath, stat);
       await this.registerSubagentOwnerMeta(filePath, stat.ino, stat.size, offset, 'discovery');
     }
     const owner = this.transcriptMetaByPath.get(filePath);
-    if (owner?.originator !== 'Codex Desktop') {
+    if (!owner || !issuesNativeFileChanges(owner.originator)) {
       if (owner) {
         const current = this.stateStore.get(key);
-        this.stateStore.update(key, { extra: { ...current.extra, codexNativeUnsupportedVersion: version } });
+        this.stateStore.update(key, { extra: { ...current.extra, codexNativeUnsupportedVersion: unsupportedMark } });
       }
       return 0;
+    }
+    const currentBeforeScan = this.stateStore.get(key);
+    if (currentBeforeScan.extra?.codexNativeUnsupportedVersion !== undefined) {
+      const { codexNativeUnsupportedVersion: _stale, ...extra } = currentBeforeScan.extra;
+      this.stateStore.set(key, { ...currentBeforeScan, extra });
     }
     const previous = this.stateStore.get(key).extra?.codexFileChanges as NativeFileChangeCursor | undefined;
     let cursor: NativeFileChangeCursor = previous?.version === 2 && previous.inode === stat.ino

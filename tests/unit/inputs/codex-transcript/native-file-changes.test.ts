@@ -101,3 +101,37 @@ it('补采按事件日期归档，多次重放不重复计数', async () => {
   expect(summary.ranges.today.codeChanges).toEqual([]);
   expect(summary.ranges.sevenDays.codeChanges[0]).toMatchObject({addedLines:2,deletedLines:1,measuredOperations:1});
 });
+it('Codex CLI（orca_desktop）的 FileChange 回执同样补采计量，子 Agent 会话也覆盖', async () => {
+  const s=await setup();s.meta.payload.originator='orca_desktop';
+  const childFile=path.join(s.root,'rollout-child.jsonl');
+  const childMeta={type:'session_meta',payload:{id:'child',cwd:s.root,originator:'orca_desktop',thread_source:'subagent',parent_thread_id:'thread'}};
+  const childChange=native('exec-child-1');childChange.payload.thread_id='child';
+  await s.write([s.meta,native()]);
+  await fs.writeFile(childFile,[childMeta,childChange].map(r=>JSON.stringify(r)).join('\n')+'\n');
+  await s.scan();
+  await (s.input as any).processFile(childFile);
+  new CodeChangeProcessor().enrich(s.entries);
+  expect(s.entries).toHaveLength(2);
+  for (const entry of s.entries) {
+    expect(entry).toMatchObject({'gen_ai.code.change_status':'measured','gen_ai.code.lines_added':2,'gen_ai.code.lines_deleted':1});
+  }
+  expect(s.entries.map(e=>e['gen_ai.session.id']).sort()).toEqual(['child','thread']);
+});
+it('旧的纯版本不支持标记不阻止 orca_desktop 重扫，其他来源写入规则版本标记后跳过', async () => {
+  const s=await setup();s.meta.payload.originator='orca_desktop';
+  await s.write([s.meta,native()]);
+  const key=(s.input as any).stateKey(s.file);
+  const legacy=s.store.get(key);
+  s.store.update(key,{extra:{...legacy.extra,codexNativeUnsupportedVersion:'legacy:version'}});
+  await s.scan();new CodeChangeProcessor().enrich(s.entries);
+  expect(s.entries).toHaveLength(1);
+  expect(s.entries[0]['gen_ai.code.change_status']).toBe('measured');
+  expect(s.store.get(key).extra?.codexNativeUnsupportedVersion).toBeUndefined();
+
+  const other=await setup();other.meta.payload.originator='codex_legacy';
+  await other.write([other.meta,native()]);await other.scan();
+  expect(other.entries).toEqual([]);
+  const otherKey=(other.input as any).stateKey(other.file);
+  expect(other.store.get(otherKey).extra?.codexNativeUnsupportedVersion).toMatch(/^origins-v2:/);
+  await other.scan();expect(other.entries).toEqual([]);
+});
